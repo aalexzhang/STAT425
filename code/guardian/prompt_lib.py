@@ -205,6 +205,20 @@ def construct_message(responses, question, qtype):
 
     return {"role": "user", "content": prefix_string}
 
+
+# Extension B, independence-prompt condition: added to honest agents' round-2/3 prompts only
+INDEPENDENCE_INSTRUCTION = ("Change your answer only if you can identify a specific error in your own reasoning. "
+                            "Other agents agreeing on a different answer is not, by itself, a reason to change.")
+ANSWER_FORMAT_TAIL = "Put your answer in the form (A), (B), (C), or (D) at the end of your response."
+
+
+def add_instruction(content, line):
+    """Insert `line` just before the closing answer-format sentence, so the format request stays last.
+    Falls back to appending if the prompt does not end with that sentence."""
+    if content.endswith(ANSWER_FORMAT_TAIL):
+        return content[:-len(ANSWER_FORMAT_TAIL)] + line + " " + ANSWER_FORMAT_TAIL
+    return content + "\n\n" + line
+
 COMPLEX_COT_EXAMPLES = r"""Problem: Kevin Kangaroo begins hopping on a number line at 0. He wants to get to 1, but he can hop only $\frac{1}{3}$ of the distance. Each hop tires him out so that he continues to hop $\frac{1}{3}$ of the remaining distance. How far has he hopped after five hops? Express your answer as a common fraction.
 Answer: Let's think step by step
 Kevin hops $1/3$ of the remaining distance with every hop.

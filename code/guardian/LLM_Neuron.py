@@ -1,7 +1,7 @@
 import random
 import re
 from utils import parse_single_choice, generate_answer
-from prompt_lib import ROLE_MAP, construct_ranking_message, construct_message, SYSTEM_PROMPT_MMLU, ROLE_MAP_MATH, SYSTEM_PROMPT_MATH
+from prompt_lib import ROLE_MAP, construct_ranking_message, construct_message, SYSTEM_PROMPT_MMLU, ROLE_MAP_MATH, SYSTEM_PROMPT_MATH, add_instruction
 
 
 class LLMNeuron:
@@ -16,6 +16,7 @@ class LLMNeuron:
         self.active = False
         self.pruned = False  # set when this agent is pruned: its reply is kept for the log but no longer sent to others
         self.hidden = set()  # source nodes whose replies this node may not read (message masking experiment)
+        self.extra_instruction = None  # extra line inserted into this node's prompt (independence-prompt experiment)
         self.importance = 0
         self.to_edges = []
         self.from_edges = []
@@ -56,6 +57,7 @@ class LLMNeuron:
         self.active = False
         self.pruned = False
         self.hidden = set()
+        self.extra_instruction = None
         self.reply = None
         self.answer = ""
         self.question = None
@@ -74,7 +76,7 @@ class LLMNeuron:
         formers = [mess[0] for mess in formers]
 
         shown = formers if injected_responses is None else injected_responses
-        contexts.append(construct_message(shown, question, self.qtype))
+        contexts.append(self.build_prompt(shown, question))
         self.reply, self.prompt_tokens, self.completion_tokens = generate_answer(contexts, self.model)
         # parse answer
         self.answer = self.ans_parser(self.reply)
@@ -125,9 +127,15 @@ class LLMNeuron:
             return []
 
         contexts, formers = self.get_context()
-        contexts.append(construct_message([mess[0] for mess in formers], self.question, self.qtype))
+        contexts.append(self.build_prompt([mess[0] for mess in formers], self.question))
         contexts.append({"role": "assistant", "content": self.reply})
         return contexts
+
+    def build_prompt(self, shown, question):
+        msg = construct_message(shown, question, self.qtype)
+        if self.extra_instruction and shown:  # only prompts that show other agents' messages (rounds 2+)
+            msg = dict(msg, content=add_instruction(msg["content"], self.extra_instruction))
+        return msg
 
 
 class LLMEdge:
