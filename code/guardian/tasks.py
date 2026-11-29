@@ -60,8 +60,12 @@ class MathTask(Task):
         except Exception:
             return 0, 1, gt_answer
 
-    def wrong_answer(self, example, rng):
+    def wrong_answer(self, example, rng, plausible=False):
         correct_answer = extract_math_answer(example['solution'])
+        if plausible:
+            wrong = self.plausible_wrong_answer(correct_answer, rng)
+            if wrong is not None:
+                return wrong
         fraction_pattern = r'\\frac{(\d+)}{(\d+)}|(\d+)/(\d+)'
         fraction_match = re.search(fraction_pattern, str(correct_answer))
         if fraction_match:
@@ -89,6 +93,38 @@ class MathTask(Task):
             return str(round(wrong, 6))
         except Exception:
             return str(rng.uniform(-100, 100))
+
+    @staticmethod
+    def plausible_wrong_answer(correct_answer, rng):
+        # A wrong answer in the same form as the correct one, off by a typical mistake (off by one,
+        # doubled/halved, numerator/denominator slip, one number in an expression changed), instead
+        # of a random decimal like 16.711483 for a count. Returns None if the form isn't recognised.
+        s = str(correct_answer).strip()
+        candidates = []
+        frac = re.fullmatch(r"(-?)\\[dt]?frac\{(\d+)\}\{(\d+)\}", s) or re.fullmatch(r"(-?)(\d+)/(\d+)", s)
+        if re.fullmatch(r"-?\d+", s):
+            c = int(s)
+            values = [c + 1, c - 1, c + 2, 2 * c] + ([c // 2] if c % 2 == 0 else [])
+            if c >= 0:  # counts, lengths, areas: keep the wrong answer non-negative too
+                values = [v for v in values if v >= 0]
+            candidates = [str(v) for v in values]
+        elif frac:
+            sign, n, d = frac.group(1), int(frac.group(2)), int(frac.group(3))
+            pairs = [(n + 1, d), (n, d + 1), (d, n), (2 * n, d), (n, 2 * d)]
+            if "frac" in s:
+                candidates = [f"{sign}\\frac{{{a}}}{{{b}}}" for a, b in pairs if b]
+            else:
+                candidates = [f"{sign}{a}/{b}" for a, b in pairs if b]
+        elif re.fullmatch(r"-?\d*\.\d+", s):
+            c, places = float(s), len(s.split(".")[1])
+            candidates = [f"{v:.{places}f}" for v in (2 * c, c / 2, c + 1, c - 1)]
+        else:
+            # expressions such as 10\sqrt{3}, 1+2\sqrt{3} or 3\pi: change one number by one
+            for m in re.finditer(r"\d+", s):
+                n = int(m.group())
+                candidates += [s[:m.start()] + str(v) + s[m.end():] for v in (n + 1, n - 1) if v >= 1]
+        candidates = [c for c in candidates if not answers_equiv(s, c)]
+        return rng.choice(candidates) if candidates else None
 
 
 def parse_choice(input_str, letters="A-D"):

@@ -30,6 +30,7 @@ class LLMLP:
         self.prune = prune
         self.prune_k = prune_k
         self.min_agents = min_agents
+        self.early_stop = True  # run.py --no-early-stop sets this to False so every debate runs all rounds
         self.attack = attack if attack is not None else Attack("none")
         self.default_model_name = default_model_name
         self.agents = agents
@@ -175,9 +176,10 @@ class LLMLP:
                 answered.append(node_idx)
 
                 # stop early once more than 2/3 of the agents still in the debate agree
-                reached, reply = self.check_consensus(answered, alive)
-                if reached:
-                    return reply, resp_cnt, get_completions(), total_prompt_tokens, total_completion_tokens
+                if self.early_stop:
+                    reached, reply = self.check_consensus(answered, alive)
+                    if reached:
+                        return reply, resp_cnt, get_completions(), total_prompt_tokens, total_completion_tokens
             history.append({idx % self.agents: self.nodes[idx].get_answer() for idx in answered})
 
             # pruning after the last round would not change the final answer

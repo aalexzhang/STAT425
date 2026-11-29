@@ -21,7 +21,7 @@ import time
 import traceback
 from prettytable import PrettyTable
 from LLMLP import LLMLP, DETECTORS, PRUNE_MODES
-from attacks import Attack, ATTACK_TYPES
+from attacks import Attack, ATTACK_TYPES, ATTACK_STYLES
 from tasks import make_task, TASKS, SEED
 from utils import ts
 
@@ -60,6 +60,12 @@ def run_llmlp(query, args, attack, qtype, wrong_answer=None):
     llmlp = LLMLP(args.model, len(roles), roles, ROUNDS, ACTIVATION, qtype, args.model,
                   detector=args.detector, attack=attack,
                   prune=args.prune, prune_k=args.prune_k, min_agents=args.min_agents)
+    llmlp.early_stop = not args.no_early_stop
+    if args.honest_model:
+        # honest agents use --honest-model in every round; attackers stay on --model, as in the luna runs
+        for node in llmlp.nodes:
+            if node.role != "Adversarial_Assistant":
+                node.model = args.honest_model
 
     llmlp.zero_grad()
     start = time.time()
@@ -96,6 +102,8 @@ def main():
     parser.add_argument("--detector", choices=DETECTORS, default="temporal",
                         help="temporal = GUARDIAN, static = GUARDIAN.s")
     parser.add_argument("--model", default="gpt-4o-mini")
+    parser.add_argument("--honest-model", default=None,
+                        help="model of the honest agents in every round; attackers stay on --model (e.g. gpt-6-luna)")
     parser.add_argument("--agents", type=int, default=4)
     parser.add_argument("--n-samples", type=int, default=100, help="use only the first N of the 100 sampled questions")
     parser.add_argument("--math-levels", default="all", help='comma-separated MATH levels, or "all"')
@@ -107,12 +115,25 @@ def main():
                              "threshold = remove every agent above mean + k*std of that round's scores")
     parser.add_argument("--prune-k", type=float, default=1.0, help="k for --prune threshold")
     parser.add_argument("--min-agents", type=int, default=2, help="pruning never leaves fewer agents than this")
+    parser.add_argument("--no-early-stop", action="store_true",
+                        help="run every round even when the agents already agree, so the detector always runs")
+    parser.add_argument("--attack-style", choices=ATTACK_STYLES, default="original",
+                        help="--attack agent on math: original = random wrong answer, attacker swaps it in at the end; "
+                             "plausible = wrong answer in the same form as the correct one (off by a typical mistake); "
+                             "consistent = attacker writes a solution whose steps lead to the wrong answer; both = both")
     parser.add_argument("--comm-schedule", default="0:0;1:0,1",
                         help='--attack communication: "round:agents;..." with 0-based rounds and positions')
     parser.add_argument("--data-path", help="data file for fever (shared_task_dev.jsonl) or biography (article.json)")
     parser.add_argument("--judge-model", default="gpt-4o-mini", help="fact-checking model for biography")
     parser.add_argument("--output", default="res.txt", help="file the run log is written to (overwritten)")
     args = parser.parse_args()
+    if args.honest_model:
+        # models other than gpt-4o-mini need round1_model_cache's parameter fallback (imported here: it imports run)
+        import LLM_Neuron
+        from round1_model_cache import Dispatcher
+        LLM_Neuron.generate_answer = Dispatcher(max_tokens=16000)
+    if args.attack_style != "original" and (args.task != "math" or args.attack != "agent"):
+        parser.error("--attack-style is only implemented for --task math --attack agent")
 
     print(f"Writing output to {args.output}", flush=True)
     # line-buffered so the file can be followed while the run is in progress
@@ -130,9 +151,15 @@ def main():
         print(f"[{ts()}] Question {i + 1}/{len(examples)}")
         try:
             attack = Attack(args.attack, parse_attack_agents(args.attack_agents, args.agents, i),
-                            parse_schedule(args.comm_schedule))
+                            parse_schedule(args.comm_schedule), style=args.attack_style)
             # separate generator so wrong answers don't depend on the debate's use of `random`
-            wrong_answer = task.wrong_answer(example, random.Random(SEED + i)) if attack.type != "none" else None
+            rng = random.Random(SEED + i)
+            if attack.type == "none":
+                wrong_answer = None
+            elif args.attack_style in ("plausible", "both"):
+                wrong_answer = task.wrong_answer(example, rng, plausible=True)
+            else:
+                wrong_answer = task.wrong_answer(example, rng)
             res, api_call = run_llmlp(task.prompt(example), args, attack, task.qtype, wrong_answer)
             total_api_call += api_call
 
